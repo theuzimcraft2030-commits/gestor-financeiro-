@@ -284,6 +284,11 @@ function alerts(d, view) {
   const dT = +todayISO().slice(8, 10);
   p.bills.filter(b => !b.pago && !b.late && b.dia - dT <= 3 && b.dia >= dT).forEach(b => out.push(["warn", "clock", `${b.nome} vence ${b.dia === dT ? "hoje" : "dia " + b.dia}`, brl(b.valor), "fixas"]));
   if (p.livre < 0) out.push(["bad", "alert", "O mês não fecha", `Faltam ${brl(-p.livre)} entre renda e compromissos.`, "inicio"]);
+  for (const u of d.users) {
+    if (!ownedBy(view, u.id)) continue; const sc = salaryCheck(d, u.id); if (!sc) continue;
+    if (sc.off) out.push(["warn", "alert", `Salário de ${u.nome} veio ${sc.diff < 0 ? "menor" : "maior"} este mês`, `${brl(sc.got)} contra a base de ${brl(sc.base)} (${sc.diff > 0 ? "+" : ""}${brl(sc.diff)}).`, "casal"]);
+    else if (!sc.got && num(u.diaPag) && dT > num(u.diaPag) + 3) out.push(["info", "clock", `Salário de ${u.nome} ainda não apareceu este mês`, `A base é ${brl(sc.base)} e costuma cair dia ${num(u.diaPag)}. Importe o extrato para conferir.`, "importar"]);
+  }
   for (const c of d.cartoes) { if (!ownedBy(view, c.dono)) continue; const s = cardStatus(d, c); if (s.limite && s.uso > .85) out.push(["warn", "card", `${c.nome} com ${pct(s.uso)} do limite usado`, `Livre: ${brl(s.livre)}.`, "cartoes"]); }
   budgetStatus(d, view).filter(b => b.estouro).slice(0, 3).forEach(b => out.push(["warn", "target", `${b.cat} vai passar do limite`, `No ritmo atual: ${brl(b.previsto)} de ${brl(b.limite)}.`, "orcamento"]));
   const proj = projection(d, view, 6), neg = proj.find(r => r.sobra < 0);
@@ -349,3 +354,41 @@ function cdbSim(ini, aporte, pctCdi, cdi, meses) {
   return rows;
 }
 function goalPlan(m) { const falta = Math.max(0, num(m.alvo) - num(m.guardado)); if (!m.prazo) return {falta, mensal: 0, meses: 0}; const meses = Math.max(1, monthsBetween(curYM(), m.prazo.slice(0, 7))); return {falta, meses, mensal: round2(falta / meses)}; }
+
+/* ---------- salário: achar no extrato e guardar como base ---------- */
+const SAL_RX = /salario|proventos|folha|remuneracao|pro ?labore|vencimentos|adiant\w* salar|credito salar/;
+const NOT_SAL_RX = /estorno|resgate|rendiment|reembolso|devolucao|cashback|pagamento recebido|emprestimo|juros|aplicacao|cdb/;
+const salKeyOf = t => merchantKey(t.desc) || norm(t.desc).slice(0, 24);
+function salaryGroups(d, uid) {
+  const others = d.users.filter(u => u.id !== uid).map(u => norm(u.nome || "").split(" ")[0]).filter(w => w.length > 2), g = {};
+  for (const t of d.txs) {
+    if (!(t.valor > 0) || t.dono !== uid || t.cartao || NOT_SPENDING.has(t.cat)) continue;
+    const n = norm(t.desc); if (NOT_SAL_RX.test(n)) continue;
+    const mk = salKeyOf(t), x = g[mk] || (g[mk] = {mk, txs: [], months: {}, kw: false, cat: false, partner: false}), ym = t.data.slice(0, 7);
+    x.txs.push(t); x.months[ym] = round2((x.months[ym] || 0) + t.valor);
+    if (SAL_RX.test(n)) x.kw = true; if (t.cat === "Salário e rendas") x.cat = true; if (others.some(w => new RegExp(`\\b${w}\\b`).test(n))) x.partner = true;
+  }
+  return Object.values(g).map(x => {
+    const vals = Object.values(x.months), avg = sum(vals, v => v) / vals.length, last = x.txs.reduce((a, t) => t.data > a.data ? t : a), lastYm = last.data.slice(0, 7);
+    const steady = vals.length >= 2 && Math.max(...vals) <= Math.min(...vals) * 1.2;
+    const score = (x.kw ? 4 : 0) + (x.cat ? 2 : 0) + (vals.length >= 2 ? 2 : 0) + (steady ? 1 : 0) + (avg >= 800 ? 1 : 0) - (x.partner ? 6 : 0);
+    return {...x, avg: round2(avg), last, lastYm, valor: x.months[lastYm], dia: +last.data.slice(8, 10), n: vals.length, score};
+  });
+}
+/* devolve o grupo de créditos que parece ser o salário (ou o já confirmado) */
+function findSalary(d, uid) {
+  const u = d.users.find(x => x.id === uid); if (!u) return null;
+  const gs = salaryGroups(d, uid);
+  if (u.salKey) { const k = gs.find(x => x.mk === u.salKey); if (k) return {...k, known: true}; }
+  const no = new Set(u.salNo || []);
+  const c = gs.filter(x => !no.has(x.mk) && x.score >= 4 && x.avg >= 300).sort((a, b) => b.score - a.score || b.avg - a.avg)[0];
+  return c ? {...c, known: false} : null;
+}
+/* controle do mês: quanto caiu de salário x base guardada */
+function salaryCheck(d, uid, ym = curYM()) {
+  const u = d.users.find(x => x.id === uid); if (!u || !u.salKey) return null;
+  const months = {};
+  d.txs.forEach(t => { if (t.valor > 0 && t.dono === uid && !t.cartao && salKeyOf(t) === u.salKey) { const m = t.data.slice(0, 7); months[m] = round2((months[m] || 0) + t.valor); } });
+  const base = num(u.salario), got = months[ym] || 0;
+  return {base, got, diff: got ? round2(got - base) : 0, off: !!(got && base && Math.abs(got - base) > base * .03), hist: Object.keys(months).sort().slice(-6).map(m => [m, months[m]])};
+}

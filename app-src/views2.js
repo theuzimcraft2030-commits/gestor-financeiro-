@@ -125,10 +125,10 @@ function importCommit() {
     if (!isCard) sel.forEach(r => { if (!r.auto) { const mk = merchantKey(r.desc); if (mk) d.regras[mk] = r.cat; } });
   }, {quiet: true});
   if (isCard) { S.card = I.alvo; S.fatYm = I.fatura; }
-  S.imp.rows = null; importSummary(sel, created, isCard);
+  S.imp.rows = null; importSummary(sel, created, isCard, dono);
 }
 /* resumo logo depois de importar: o que foi gasto e onde */
-function importSummary(sel, created, isCard) {
+function importSummary(sel, created, isCard, dono) {
   const d = S.d, gastos = sel.filter(r => r.valor < 0 && !NOT_SPENDING.has(r.cat)), tot = -sum(gastos, r => r.valor), cats = {};
   gastos.forEach(r => cats[r.cat] = (cats[r.cat] || 0) - r.valor);
   const top = Object.entries(cats).sort((a, b) => b[1] - a[1]), outros = gastos.filter(r => r.cat === "Outros").length, ms = [...new Set(sel.map(r => r.data.slice(0, 7)))].sort();
@@ -136,6 +136,7 @@ function importSummary(sel, created, isCard) {
   openModal(`${mhead("Importação concluída")}<p class="muted" style="margin-top:0">${sel.length} lançamento(s) de ${esc(ms.map(ymLabel).join(", "))}. ${sel.length - outros} já com categoria definida${outros ? `, ${outros} em "Outros"` : ""}.${created.length ? ` Contas criadas: ${esc(created.join(", "))}.` : ""}</p>
     <div class="kpi glass" style="margin-bottom:12px"><div class="top"><div class="ic">${icon("trend_down")}</div>Gastos nesses arquivos</div><div class="v">${esc(brl(tot))}</div></div>
     ${top.slice(0, 6).map(([c, v]) => `<div class="brow"><div class="bt"><b>${esc(c)}</b><span>${esc(brl(v))}</span></div><div class="btrack">${bar(tot ? v / tot : 0, CAT_COLOR[c])}</div></div>`).join("")}
+    ${isCard ? "" : salaryBox(d, dono, sel)}
     <div class="foot">${outros ? `<button class="btn" data-act="see-outros">Revisar "Outros"</button>` : ""}<button class="btn primary" data-act="close-modal">${isCard ? "Ver a fatura" : "Ver gastos de cada um"}</button></div>`);
 }
 ACT["see-outros"] = () => { S.flt = {cat: "Outros", all: true}; closeModal(); go("lancamentos"); };

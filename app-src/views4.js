@@ -18,7 +18,8 @@ V.casal = d => {
     ${panel(`${icon("users")} Renda e divisão`, `<div class="form2">${d.users.map(u => `<label class="f">Salário de ${esc(u.nome)}<input class="inp" inputmode="decimal" value="${num(u.salario) || ""}" data-chg="renda" data-id="${u.id}" data-k="salario" placeholder="0,00"></label><label class="f">Outras rendas de ${esc(u.nome)}<input class="inp" inputmode="decimal" value="${num(u.extras) || ""}" data-chg="renda" data-id="${u.id}" data-k="extras" placeholder="0,00"></label>`).join("")}</div>
       <label class="f">Como dividir as despesas do casal<select data-chg="divisao"><option value="proporcional" ${d.cfg.divisao === "proporcional" ? "selected" : ""}>Proporcional à renda (mais justo)</option><option value="igual" ${d.cfg.divisao === "igual" ? "selected" : ""}>Meio a meio</option><option value="custom" ${d.cfg.divisao === "custom" ? "selected" : ""}>Personalizado</option></select></label>
       ${d.cfg.divisao === "custom" ? `<label class="f">Parte de ${esc(u1.nome)} (%)<input class="inp" inputmode="decimal" value="${num(d.cfg.pctU1)}" data-chg="pctu1"></label>` : ""}
-      <p class="tiny muted" style="margin:0">Aluguel, condomínio, contas da casa, mercado e pets entram como do casal automaticamente. Dá para mudar em cada lançamento.</p>`)}
+      <p class="tiny muted" style="margin:0">Aluguel, condomínio, contas da casa, mercado e pets entram como do casal automaticamente. Dá para mudar em cada lançamento.</p>
+      ${salaryPanel(d)}`)}
     ${panel(`${icon("list")} O que gerou o acerto em ${esc(MESES[+ym.slice(5) - 1])}`, items.length ? items.slice(0, 12).map(i => `<div class="row"><div class="left">${uAvatar(d, i.payer, 1)}<div style="min-width:0"><div class="n">${esc(i.nome)}</div><div class="d">${esc(userName(d, i.payer))} pagou ${esc(brl(i.v))}${i.resp === CASAL ? " do casal" : " de " + esc(userName(d, i.resp))}</div></div></div><div class="a small">${esc(userName(d, i.other))} deve ${esc(brl(i.deve))}</div></div>`).join("") : empty("Nada dividido neste mês ainda."))}
   </div><div>
     ${panel(`${icon("scale")} Quem pagou o quê do casal (${esc(ymLabel(ym))})`, casalMes ? d.users.map(u => { const p = u.id === "u1" ? pu1 : pu2, devia = casalMes * (u.id === "u1" ? st.s1 : st.s2); return `<div class="brow"><div class="bt"><span>${uAvatar(d, u.id, 1)}</span><span style="flex:1;margin-left:8px"><b>${esc(u.nome)}</b> pagou ${esc(brl(p))}</span><span class="small muted">parte: ${esc(brl(devia))}</span></div><div class="btrack">${bar(casalMes ? p / casalMes : 0, UCOL[u.id])}</div></div>`; }).join("") : empty("Sem despesas do casal neste mês."))}
@@ -122,3 +123,45 @@ V.gastos = d => {
     `<div class="sec">Por banco e cartão</div>` + (fontes(u).map(([n, v]) => `<div class="row"><span>${esc(n)}</span><b>${esc(brl(v))}</b></div>`).join("") || `<div class="small muted">Nenhum gasto saiu das contas ${u.id === "u2" ? "dela" : "dele"}.</div>`) +
     (eco(u).length ? `<div class="sec">Onde ${esc(u.nome)} pode economizar</div>` + eco(u).map(o => `<div class="row"><span>${icon(o.icon)} ${esc(o.titulo)}</span><b class="good nowrap">${esc(brl0(o.mensal))}/mês</b></div>`).join("") : ""))}</div>`).join("")}</div>`);
 };
+
+/* ---------- salário identificado no extrato ---------- */
+let SAL_PEND = null;
+function salaryPanel(d) {
+  return `<div class="sal-box" style="margin-top:14px;border-top:1px solid var(--line, rgba(255,255,255,.08));padding-top:12px"><div class="small" style="font-weight:600;margin-bottom:6px">${icon("check")} Salário conferido pelo extrato</div>${d.users.map(u => {
+    const sc = salaryCheck(d, u.id);
+    if (!sc) return `<div class="row"><div class="left">${uAvatar(d, u.id, 1)}<div style="min-width:0"><div class="n">${esc(u.nome)}</div><div class="d">Ainda não identificado. Importe um extrato em que o salário aparece.</div></div></div><div class="right"><button class="btn small" data-act="sal-find" data-id="${u.id}">Procurar</button></div></div>`;
+    const hist = sc.hist.map(([m, v]) => `<span class="chip ${sc.base && Math.abs(v - sc.base) > sc.base * .03 ? "warn" : ""}" title="${esc(brl(v))}">${esc(MESES[+m.slice(5) - 1].slice(0, 3))} ${esc(brl0(v))}</span>`).join(" ");
+    return `<div class="row"><div class="left">${uAvatar(d, u.id, 1)}<div style="min-width:0"><div class="n">${esc(u.nome)} · base ${esc(brl(sc.base))}</div><div class="d">${sc.got ? `Este mês: ${esc(brl(sc.got))}${sc.off ? ` <b class="${sc.diff < 0 ? "bad" : "good"}">(${sc.diff > 0 ? "+" : ""}${esc(brl(sc.diff))})</b>` : " · igual à base"}` : `Este mês ainda não caiu (dia ${num(u.diaPag) || "?"})`}</div><div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">${hist}</div></div></div><div class="right"><button class="btn small ghost" data-act="sal-forget" data-id="${u.id}" title="Escolher outro crédito como salário">Trocar</button></div></div>`;
+  }).join("")}</div>`;
+}
+/* bloco no resumo da importação */
+function salaryBox(d, dono, sel) {
+  const f = findSalary(d, dono), u = d.users.find(x => x.id === dono); if (!f || !u) return "";
+  if (!f.known) { SAL_PEND = {uid: dono, mk: f.mk, valor: f.valor, dia: f.dia}; return `<div class="note" style="margin:12px 0">${icon("spark")} <b>Achei o salário de ${esc(u.nome)}?</b> ${esc(prettyName(f.last.desc))}: ${esc(brl(f.valor))} em ${esc(fmtDate(f.last.data))}${f.n > 1 ? ` (aparece em ${f.n} meses)` : ""}.<div class="btns" style="margin-top:8px"><button class="btn small primary" data-act="sal-yes">${icon("check")} Sim, guardar como base</button><button class="btn small ghost" data-act="sal-no">Não é salário</button></div></div>`; }
+  const sc = salaryCheck(d, dono, f.lastYm); if (!sc) return "";
+  if (!sc.off) return `<div class="note" style="margin:12px 0">${icon("check")} Salário de ${esc(u.nome)} conferido: ${esc(brl(sc.got))} em ${esc(ymLabel(f.lastYm))}, igual à base.</div>`;
+  SAL_PEND = {uid: dono, mk: f.mk, valor: sc.got, dia: f.dia, update: true};
+  return `<div class="note warn" style="margin:12px 0">${icon("alert")} Salário de ${esc(u.nome)} em ${esc(ymLabel(f.lastYm))}: ${esc(brl(sc.got))}, base ${esc(brl(sc.base))} (${sc.diff > 0 ? "+" : ""}${esc(brl(sc.diff))}).<div class="btns" style="margin-top:8px"><button class="btn small" data-act="sal-yes">Usar ${esc(brl(sc.got))} como nova base</button></div></div>`;
+}
+function salaryAsk(uid) {
+  const d = S.d, f = findSalary(d, uid), u = d.users.find(x => x.id === uid);
+  if (!f) return toast(`Não achei o salário de ${u.nome} nos extratos. Importe um extrato da conta em que ele cai.`, {bad: true});
+  SAL_PEND = {uid, mk: f.mk, valor: f.valor, dia: f.dia};
+  openModal(`${mhead(`Salário de ${u.nome}`)}<p class="muted" style="margin-top:0">Achei este crédito no extrato:</p>
+    <div class="kpi glass" style="margin-bottom:12px"><div class="top"><div class="ic">${icon("trend_up")}</div>${esc(prettyName(f.last.desc))}</div><div class="v">${esc(brl(f.valor))}</div><div class="tiny muted">Último em ${esc(fmtDate(f.last.data))}${f.n > 1 ? ` · aparece em ${f.n} meses` : ""}</div></div>
+    <p class="small muted">Se for o salário, esse valor vira a base de ${esc(u.nome)} para planejar os próximos meses, e o app avisa se vier diferente ou atrasar.</p>
+    <div class="foot"><button class="btn ghost" data-act="sal-no">Não é salário</button><button class="btn primary" data-act="sal-yes">${icon("check")} É o salário</button></div>`);
+}
+Object.assign(ACT, {
+  "sal-find": a => salaryAsk(a.dataset.id),
+  "sal-yes": () => {
+    const p = SAL_PEND; if (!p) return; SAL_PEND = null; closeModal(); const nome = userName(S.d, p.uid);
+    commit(p.update ? `Base do salário de ${nome} atualizada para ${brl(p.valor)}` : `Salário de ${nome} identificado: ${brl(p.valor)}`, d => {
+      const u = d.users.find(x => x.id === p.uid); u.salario = p.valor; u.salKey = p.mk; if (p.dia) u.diaPag = p.dia; u.salNo = (u.salNo || []).filter(k => k !== p.mk);
+      d.regras[p.mk] = "Salário e rendas";
+      d.txs.forEach(t => { if (t.valor > 0 && t.dono === p.uid && !t.cartao && salKeyOf(t) === p.mk) t.cat = "Salário e rendas"; });
+    });
+  },
+  "sal-no": () => { const p = SAL_PEND; if (!p) return; SAL_PEND = null; closeModal(); commit(`Marcou que não é o salário de ${userName(S.d, p.uid)}`, d => { const u = d.users.find(x => x.id === p.uid); u.salNo = [...new Set([...(u.salNo || []), p.mk])]; if (u.salKey === p.mk) delete u.salKey; }, {quiet: true}); salaryAsk(p.uid); },
+  "sal-forget": a => commit(`Vai escolher de novo o salário de ${userName(S.d, a.dataset.id)}`, d => { const u = d.users.find(x => x.id === a.dataset.id); if (u.salKey) u.salNo = [...new Set([...(u.salNo || []), u.salKey])]; delete u.salKey; }),
+});

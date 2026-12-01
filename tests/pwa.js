@@ -1,0 +1,23 @@
+const {chromium, devices} = require('playwright');
+const BASE = process.env.BASE || 'http://127.0.0.1:8788';
+const ok = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) process.exitCode = 1; };
+(async () => {
+  const b = await chromium.launch();
+  const c = await b.newContext(devices['Pixel 7']); const p = await c.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message)); p.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
+  await p.goto(BASE); await p.waitForSelector('[data-act="pwa-install"]');
+  ok(true, 'botão "Instalar no celular" aparece na tela de entrada');
+  const man = await (await fetch(BASE + '/manifest.webmanifest')).json();
+  ok(man.display === 'standalone' && man.icons.some(i => i.sizes === '512x512') && man.icons.some(i => i.purpose === 'maskable') && man.start_url === '/', 'manifest completo (tela cheia, ícones 192/512, maskable)');
+  await p.waitForFunction(() => navigator.serviceWorker.controller || navigator.serviceWorker.getRegistration().then(r => !!(r && r.active)), null, {timeout: 10000});
+  ok(await p.evaluate(async () => !!(await navigator.serviceWorker.getRegistration())), 'service worker registrado (CSP permite)');
+  const cached = await p.evaluate(async () => { const k = await caches.keys(); const c = await caches.open(k[0]); return (await c.keys()).map(r => new URL(r.url).pathname); });
+  ok(cached.includes('/') && !cached.some(x => x.startsWith('/api')), 'guarda só a casca do app, nunca /api: ' + cached.join(','));
+  await p.click('[data-act="pwa-install"]'); const t = await p.textContent('.modal');
+  ok(t.includes('Chrome') && t.includes('Instalar app'), 'Android sem prompt: mostra o passo a passo do Chrome');
+  ok(!errs.length, 'sem erros no console ' + errs.join(' | '));
+  const ci = await b.newContext(devices['iPhone 14']); const pi = await ci.newPage(); await pi.goto(BASE); await pi.click('[data-act="pwa-install"]');
+  const ti = await pi.textContent('.modal'); ok(ti.includes('Safari') && ti.includes('Adicionar à Tela de Início'), 'iPhone: mostra Compartilhar > Adicionar à Tela de Início');
+  const cs = await b.newContext({...devices['Pixel 7']}); const ps = await cs.newPage(); await ps.addInitScript(() => { const o = matchMedia; window.matchMedia = q => q.includes('standalone') ? {matches: true, addListener() {}, addEventListener() {}} : o(q); });
+  await ps.goto(BASE); await ps.waitForSelector('form'); ok(!(await ps.$('[data-act="pwa-install"]')), 'já instalado: botão some');
+  await b.close();
+})();

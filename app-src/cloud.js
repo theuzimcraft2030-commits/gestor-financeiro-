@@ -71,7 +71,26 @@ setInterval(poll, 5000);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") poll(); });
 const _lock = lock;
 lock = function () { if (C.token) api("logout", {method: "POST"}).catch(() => {}); C.token = null; C.rev = 0; C.hello = null; _lock(); };
-V.sideExtra = () => `<div class="me" style="flex-direction:column;align-items:stretch;gap:6px">${syncBadge()}${driveSideBadge()}</div>`;
+V.sideExtra = () => `<div class="me" style="flex-direction:column;align-items:stretch;gap:6px">${syncBadge()}${driveSideBadge()}${installBtn("small ghost")}</div>`;
+
+
+/* ---------- app no celular (PWA) ---------- */
+const PWA = {prompt: null, installed: matchMedia("(display-mode: standalone)").matches || navigator.standalone === true};
+const IS_IOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+if ("serviceWorker" in navigator && window.isSecureContext) addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+addEventListener("beforeinstallprompt", e => { e.preventDefault(); PWA.prompt = e; softRender(); });
+addEventListener("appinstalled", () => { PWA.installed = true; PWA.prompt = null; closeModal(); toast("Pronto! O Gestor do Casal está na tela inicial."); softRender(); });
+function installBtn(extra = "") { return PWA.installed ? "" : `<button class="btn ${extra}" data-act="pwa-install" style="justify-content:flex-start">${icon("download")} Instalar no celular</button>`; }
+ACT["pwa-install"] = async () => {
+  if (PWA.prompt) { const p = PWA.prompt; PWA.prompt = null; p.prompt(); try { const r = await p.userChoice; if (r.outcome !== "accepted") toast("Instalação cancelada. Dá para instalar depois pelo mesmo botão."); } catch (e) {} softRender(); return; }
+  const steps = IS_IOS
+    ? [`Abra este site no <b>Safari</b> (no iPhone a instalação só funciona por ele).`, `Toque no botão <b>Compartilhar</b> (o quadrado com a seta para cima), na barra de baixo.`, `Role e toque em <b>Adicionar à Tela de Início</b>.`, `Toque em <b>Adicionar</b>. O ícone do coração aparece junto dos seus apps.`]
+    : [`Abra este site no <b>Chrome</b>.`, `Toque nos <b>três pontinhos</b> no canto de cima.`, `Toque em <b>Instalar app</b> ou <b>Adicionar à tela inicial</b>.`, `Confirme em <b>Instalar</b>. O ícone do coração aparece junto dos seus apps.`];
+  openModal(`${mhead("Instalar no celular")}<p class="muted small" style="margin-top:0">O app abre em tela cheia, sem barra do navegador, direto no login de vocês.</p>
+    <ol class="small" style="padding-left:20px;line-height:1.7">${steps.map(t => `<li>${t}</li>`).join("")}</ol>
+    <div class="note tiny">${icon("shield")} Os dados continuam criptografados e sincronizados entre os dois celulares. O app instalado é o mesmo site, só que com ícone próprio.</div>
+    <div class="foot"><button class="btn primary" data-act="close-modal">Entendi</button></div>`);
+};
 
 /* ---------- login, criação e recuperação ---------- */
 async function loadHello() { try { C.hello = await api("hello"); } catch (e) { C.hello = {error: e.message, code: e.data && e.data.code}; } render(); }
@@ -89,7 +108,7 @@ V.login = () => {
       ${C.importData ? `<div class="note" style="margin-bottom:12px">${icon("check")} Dados do HTML de teste prontos: ${C.importData.txs.length} lançamentos, ${C.importData.contas.length} contas, ${C.importData.fixas.length} contas fixas.</div>` : ""}
       <button class="btn primary" style="width:100%">${icon("shield")} Criar nosso cofre</button></form>
       <div id="err" class="bad small" style="margin-top:10px;min-height:18px"></div></div>
-    <div class="btns" style="margin-top:14px"><label class="btn" style="flex:1">${icon("upload")} Trazer dados do HTML de teste ou de um backup<input type="file" accept=".gfcasal,.json" hidden data-chg="c-import"></label></div></div>`;
+    <div class="btns" style="margin-top:14px">${installBtn()}<label class="btn" style="flex:1">${icon("upload")} Trazer dados do HTML de teste ou de um backup<input type="file" accept=".gfcasal,.json" hidden data-chg="c-import"></label></div></div>`;
   const sel = S.loginWho || (h.users[0] || {}).id;
   return `<div class="login">${brand}<p class="sub">Escolha quem está entrando. Cada um tem a própria senha.</p><div class="card glass">
     <div class="who">${h.users.map(u => `<button data-act="who" data-v="${u.id}" class="${u.id === sel ? "on" : ""}">${avatar(u.nome || u.id, UCOL[u.id])}${esc(u.nome || u.id)}${u.temp ? `<span class="tiny muted">primeiro acesso</span>` : ""}</button>`).join("")}</div>
@@ -97,7 +116,7 @@ V.login = () => {
     <button class="btn primary" style="width:100%">${icon("lock")} Entrar</button></form>
     <div id="err" class="bad small" style="margin-top:10px;min-height:18px"></div>
     <button class="btn ghost small" data-act="recover" style="width:100%">Esqueci a senha (usar código de recuperação)</button></div>
-    <div class="btns" style="margin-top:14px"><button class="btn" data-act="demo" style="flex:1">${icon("eye")} Ver com dados de exemplo</button></div></div>`;
+    <div class="btns" style="margin-top:14px">${installBtn()}<button class="btn" data-act="demo" style="flex:1">${icon("eye")} Ver com dados de exemplo</button></div></div>`;
 };
 ACT["hello-retry"] = () => { C.hello = null; render(); };
 document.addEventListener("submit", async e => {
@@ -265,3 +284,5 @@ V.extraConfig = d => panel(`${icon("download")} Backup automático no Google Dri
   <label class="f">Client ID do Google<input class="inp" id="dcid" value="${esc(d.cfg.driveCid || "")}" placeholder="123456-abc.apps.googleusercontent.com" autocomplete="off"></label>
   <div class="btns"><button class="btn" data-act="drive-cid">${icon("check")} Salvar Client ID</button>${d.cfg.driveCid ? `<button class="btn primary" data-act="drive">${icon("download")} ${lsGet("gc_drive_on") ? "Fazer backup agora" : "Conectar meu Google Drive"}</button>` : ""}</div>
   ${d.cfg.driveLast ? `<p class="tiny muted" style="margin-bottom:0">Último backup: ${esc(new Date(d.cfg.driveLast).toLocaleString("pt-BR"))} por ${esc(userName(d, d.cfg.driveBy))}.</p>` : ""}${DRIVE.err ? `<p class="tiny bad">${esc(DRIVE.err)}</p>` : ""}`);
+const _extraConfig = V.extraConfig;
+V.extraConfig = d => _extraConfig(d) + (PWA.installed ? "" : panel(`${icon("download")} App no celular`, `<p class="small muted" style="margin-top:0">Instale o Gestor do Casal na tela inicial do celular. Ele abre em tela cheia, como um app, e continua sincronizado entre vocês dois.</p><div class="btns">${installBtn("primary")}</div>`));

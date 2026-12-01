@@ -17,7 +17,7 @@ const ok = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) process
   ok(await p.evaluate(() => S.d.contas.length === 2 && S.d.contas.every(c => c.dono === 'u2')), 'criou 2 contas da Ana: ' + await p.evaluate(() => S.d.contas.map(c => c.nome + ' ' + c.saldo).join(', ')));
   ok(await p.evaluate(() => S.d.txs.filter(t => t.conta === S.d.contas[0].id).length === 4 && S.d.txs.filter(t => t.conta === S.d.contas[1].id).length === 3), 'cada extrato foi para a conta certa');
   ok((await p.textContent('.modal')).includes('Importação concluída'), 'mostra resumo dos gastos');
-  await p.click('.modal .btn.primary'); ok(await p.evaluate(() => S.page === 'gastos' && S.ym === '2026-11'), 'abre Gastos de cada um no mês importado');
+  await p.click('.modal .foot .btn.primary'); ok(await p.evaluate(() => S.page === 'gastos' && S.ym === '2026-11'), 'abre Gastos de cada um no mês importado');
   const g = await p.textContent('main'); ok(g.includes('Categoria por categoria') && g.includes('Supermercado'), 'comparativo por categoria');
   ok(await p.evaluate(() => { const s = personSpend(S.d, '2026-11'); return Math.abs(s.u2.pagou - 865.3) < .01 && s.u1.total > 0; }), 'Matheus tem parte nas despesas do casal pagas por ela');
   // conta fixa com responsável fixo e dívida feita por um mas do casal

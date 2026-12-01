@@ -1,0 +1,24 @@
+const {chromium} = require('playwright'); const path = require('path');
+const ok = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) process.exitCode = 1; };
+(async () => {
+  const b = await chromium.launch(); const p = await b.newPage({viewport: {width: 1280, height: 860}});
+  const errs = []; p.on('pageerror', e => errs.push(e.message)); p.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
+  await p.goto('file://' + path.resolve(__dirname, '../dist/gestor-casal.html'));
+  await p.fill('#n1', 'Matheus'); await p.fill('#n2', 'Ana'); await p.fill('#p1', 'senhaForte123'); await p.fill('#p2', 'senhaForte123'); await p.fill('#p3', 'provisoria1');
+  await p.click('form[data-form="create"] button'); await p.waitForSelector('#rcode'); await p.click('.modal [data-act="close-modal"]');
+  const imp = async f => { await p.evaluate(() => go('importar')); await p.selectOption('[data-chg="imp-dono"]', 'u1'); await p.setInputFiles('[data-chg="imp-file"]', [path.resolve(__dirname, 'files/' + f)]); await p.waitForSelector('[data-act="imp-go"]'); await p.click('[data-act="imp-go"]'); await p.waitForSelector('.modal'); return p.textContent('.modal'); };
+  let m = await imp('sal-1.ofx');
+  ok(m.includes('Achei o salário de Matheus') && m.includes('Tech Solucoes') && m.includes('4.200,00'), 'acha o salário (Pix da empresa, sem a palavra salário) e não o Pix da Ana');
+  await p.click('.modal [data-act="sal-yes"]'); await p.waitForTimeout(300);
+  ok(await p.evaluate(() => { const u = S.d.users[0]; return u.salario === 4200 && u.diaPag === 5 && !!u.salKey; }), 'guardou R$ 4.200 como base e dia 5 como dia do pagamento');
+  ok(await p.evaluate(() => S.d.txs.filter(t => t.cat === 'Salário e rendas').length === 2), 'os dois créditos viraram Salário e rendas');
+  m = await imp('sal-2.ofx');
+  ok(m.includes('base') && m.includes('3.900,00') && m.includes('-R$ 300,00') || m.includes('R$ -300'), 'avisa que novembro veio R$ 300 menor: ' + m.replace(/\s+/g, ' ').match(/Salário de Matheus[^.]*\./)?.[0]);
+  ok(await p.evaluate(() => S.d.txs.find(t => t.desc.includes('TECH') && t.data.startsWith('2026-11')).cat === 'Salário e rendas'), 'próximo extrato já categoriza o salário sozinho');
+  ok(await p.evaluate(() => { const s = salaryCheck(S.d, 'u1', '2026-11'); return s.got === 3900 && s.off && s.hist.length === 3; }), 'controle mês a mês: set 4.200, out 4.200, nov 3.900');
+  await p.click('.modal [data-act="close-modal"], .modal .btn.primary'); await p.evaluate(() => { closeModal(); go('casal'); });
+  const c = await p.textContent('main'); ok(c.includes('Salário conferido pelo extrato') && c.includes('base R$'), 'painel do salário no Acerto do casal');
+  ok(await p.evaluate(() => findSalary(S.d, 'u2') === null), 'Ana sem extrato: não inventa salário');
+  ok(!errs.length, 'sem erros no console ' + errs.join(' | '));
+  await b.close();
+})();

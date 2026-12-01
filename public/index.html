@@ -7,7 +7,7 @@
 <meta name="color-scheme" content="dark">
 <meta name="referrer" content="no-referrer">
 
-<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Gestor Casal"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Gestor do Casal</title>
 <style>
 :root{
@@ -937,6 +937,11 @@ function alerts(d, view) {
   const dT = +todayISO().slice(8, 10);
   p.bills.filter(b => !b.pago && !b.late && b.dia - dT <= 3 && b.dia >= dT).forEach(b => out.push(["warn", "clock", `${b.nome} vence ${b.dia === dT ? "hoje" : "dia " + b.dia}`, brl(b.valor), "fixas"]));
   if (p.livre < 0) out.push(["bad", "alert", "O mês não fecha", `Faltam ${brl(-p.livre)} entre renda e compromissos.`, "inicio"]);
+  for (const u of d.users) {
+    if (!ownedBy(view, u.id)) continue; const sc = salaryCheck(d, u.id); if (!sc) continue;
+    if (sc.off) out.push(["warn", "alert", `Salário de ${u.nome} veio ${sc.diff < 0 ? "menor" : "maior"} este mês`, `${brl(sc.got)} contra a base de ${brl(sc.base)} (${sc.diff > 0 ? "+" : ""}${brl(sc.diff)}).`, "casal"]);
+    else if (!sc.got && num(u.diaPag) && dT > num(u.diaPag) + 3) out.push(["info", "clock", `Salário de ${u.nome} ainda não apareceu este mês`, `A base é ${brl(sc.base)} e costuma cair dia ${num(u.diaPag)}. Importe o extrato para conferir.`, "importar"]);
+  }
   for (const c of d.cartoes) { if (!ownedBy(view, c.dono)) continue; const s = cardStatus(d, c); if (s.limite && s.uso > .85) out.push(["warn", "card", `${c.nome} com ${pct(s.uso)} do limite usado`, `Livre: ${brl(s.livre)}.`, "cartoes"]); }
   budgetStatus(d, view).filter(b => b.estouro).slice(0, 3).forEach(b => out.push(["warn", "target", `${b.cat} vai passar do limite`, `No ritmo atual: ${brl(b.previsto)} de ${brl(b.limite)}.`, "orcamento"]));
   const proj = projection(d, view, 6), neg = proj.find(r => r.sobra < 0);
@@ -1002,6 +1007,44 @@ function cdbSim(ini, aporte, pctCdi, cdi, meses) {
   return rows;
 }
 function goalPlan(m) { const falta = Math.max(0, num(m.alvo) - num(m.guardado)); if (!m.prazo) return {falta, mensal: 0, meses: 0}; const meses = Math.max(1, monthsBetween(curYM(), m.prazo.slice(0, 7))); return {falta, meses, mensal: round2(falta / meses)}; }
+
+/* ---------- salário: achar no extrato e guardar como base ---------- */
+const SAL_RX = /salario|proventos|folha|remuneracao|pro ?labore|vencimentos|adiant\w* salar|credito salar/;
+const NOT_SAL_RX = /estorno|resgate|rendiment|reembolso|devolucao|cashback|pagamento recebido|emprestimo|juros|aplicacao|cdb/;
+const salKeyOf = t => merchantKey(t.desc) || norm(t.desc).slice(0, 24);
+function salaryGroups(d, uid) {
+  const others = d.users.filter(u => u.id !== uid).map(u => norm(u.nome || "").split(" ")[0]).filter(w => w.length > 2), g = {};
+  for (const t of d.txs) {
+    if (!(t.valor > 0) || t.dono !== uid || t.cartao || NOT_SPENDING.has(t.cat)) continue;
+    const n = norm(t.desc); if (NOT_SAL_RX.test(n)) continue;
+    const mk = salKeyOf(t), x = g[mk] || (g[mk] = {mk, txs: [], months: {}, kw: false, cat: false, partner: false}), ym = t.data.slice(0, 7);
+    x.txs.push(t); x.months[ym] = round2((x.months[ym] || 0) + t.valor);
+    if (SAL_RX.test(n)) x.kw = true; if (t.cat === "Salário e rendas") x.cat = true; if (others.some(w => new RegExp(`\\b${w}\\b`).test(n))) x.partner = true;
+  }
+  return Object.values(g).map(x => {
+    const vals = Object.values(x.months), avg = sum(vals, v => v) / vals.length, last = x.txs.reduce((a, t) => t.data > a.data ? t : a), lastYm = last.data.slice(0, 7);
+    const steady = vals.length >= 2 && Math.max(...vals) <= Math.min(...vals) * 1.2;
+    const score = (x.kw ? 4 : 0) + (x.cat ? 2 : 0) + (vals.length >= 2 ? 2 : 0) + (steady ? 1 : 0) + (avg >= 800 ? 1 : 0) - (x.partner ? 6 : 0);
+    return {...x, avg: round2(avg), last, lastYm, valor: x.months[lastYm], dia: +last.data.slice(8, 10), n: vals.length, score};
+  });
+}
+/* devolve o grupo de créditos que parece ser o salário (ou o já confirmado) */
+function findSalary(d, uid) {
+  const u = d.users.find(x => x.id === uid); if (!u) return null;
+  const gs = salaryGroups(d, uid);
+  if (u.salKey) { const k = gs.find(x => x.mk === u.salKey); if (k) return {...k, known: true}; }
+  const no = new Set(u.salNo || []);
+  const c = gs.filter(x => !no.has(x.mk) && x.score >= 4 && x.avg >= 300).sort((a, b) => b.score - a.score || b.avg - a.avg)[0];
+  return c ? {...c, known: false} : null;
+}
+/* controle do mês: quanto caiu de salário x base guardada */
+function salaryCheck(d, uid, ym = curYM()) {
+  const u = d.users.find(x => x.id === uid); if (!u || !u.salKey) return null;
+  const months = {};
+  d.txs.forEach(t => { if (t.valor > 0 && t.dono === uid && !t.cartao && salKeyOf(t) === u.salKey) { const m = t.data.slice(0, 7); months[m] = round2((months[m] || 0) + t.valor); } });
+  const base = num(u.salario), got = months[ym] || 0;
+  return {base, got, diff: got ? round2(got - base) : 0, off: !!(got && base && Math.abs(got - base) > base * .03), hist: Object.keys(months).sort().slice(-6).map(m => [m, months[m]])};
+}
 
 /* ============================================================
    Gráficos em SVG (sem bibliotecas)
@@ -1594,10 +1637,10 @@ function importCommit() {
     if (!isCard) sel.forEach(r => { if (!r.auto) { const mk = merchantKey(r.desc); if (mk) d.regras[mk] = r.cat; } });
   }, {quiet: true});
   if (isCard) { S.card = I.alvo; S.fatYm = I.fatura; }
-  S.imp.rows = null; importSummary(sel, created, isCard);
+  S.imp.rows = null; importSummary(sel, created, isCard, dono);
 }
 /* resumo logo depois de importar: o que foi gasto e onde */
-function importSummary(sel, created, isCard) {
+function importSummary(sel, created, isCard, dono) {
   const d = S.d, gastos = sel.filter(r => r.valor < 0 && !NOT_SPENDING.has(r.cat)), tot = -sum(gastos, r => r.valor), cats = {};
   gastos.forEach(r => cats[r.cat] = (cats[r.cat] || 0) - r.valor);
   const top = Object.entries(cats).sort((a, b) => b[1] - a[1]), outros = gastos.filter(r => r.cat === "Outros").length, ms = [...new Set(sel.map(r => r.data.slice(0, 7)))].sort();
@@ -1605,6 +1648,7 @@ function importSummary(sel, created, isCard) {
   openModal(`${mhead("Importação concluída")}<p class="muted" style="margin-top:0">${sel.length} lançamento(s) de ${esc(ms.map(ymLabel).join(", "))}. ${sel.length - outros} já com categoria definida${outros ? `, ${outros} em "Outros"` : ""}.${created.length ? ` Contas criadas: ${esc(created.join(", "))}.` : ""}</p>
     <div class="kpi glass" style="margin-bottom:12px"><div class="top"><div class="ic">${icon("trend_down")}</div>Gastos nesses arquivos</div><div class="v">${esc(brl(tot))}</div></div>
     ${top.slice(0, 6).map(([c, v]) => `<div class="brow"><div class="bt"><b>${esc(c)}</b><span>${esc(brl(v))}</span></div><div class="btrack">${bar(tot ? v / tot : 0, CAT_COLOR[c])}</div></div>`).join("")}
+    ${isCard ? "" : salaryBox(d, dono, sel)}
     <div class="foot">${outros ? `<button class="btn" data-act="see-outros">Revisar "Outros"</button>` : ""}<button class="btn primary" data-act="close-modal">${isCard ? "Ver a fatura" : "Ver gastos de cada um"}</button></div>`);
 }
 ACT["see-outros"] = () => { S.flt = {cat: "Outros", all: true}; closeModal(); go("lancamentos"); };
@@ -1822,7 +1866,8 @@ V.casal = d => {
     ${panel(`${icon("users")} Renda e divisão`, `<div class="form2">${d.users.map(u => `<label class="f">Salário de ${esc(u.nome)}<input class="inp" inputmode="decimal" value="${num(u.salario) || ""}" data-chg="renda" data-id="${u.id}" data-k="salario" placeholder="0,00"></label><label class="f">Outras rendas de ${esc(u.nome)}<input class="inp" inputmode="decimal" value="${num(u.extras) || ""}" data-chg="renda" data-id="${u.id}" data-k="extras" placeholder="0,00"></label>`).join("")}</div>
       <label class="f">Como dividir as despesas do casal<select data-chg="divisao"><option value="proporcional" ${d.cfg.divisao === "proporcional" ? "selected" : ""}>Proporcional à renda (mais justo)</option><option value="igual" ${d.cfg.divisao === "igual" ? "selected" : ""}>Meio a meio</option><option value="custom" ${d.cfg.divisao === "custom" ? "selected" : ""}>Personalizado</option></select></label>
       ${d.cfg.divisao === "custom" ? `<label class="f">Parte de ${esc(u1.nome)} (%)<input class="inp" inputmode="decimal" value="${num(d.cfg.pctU1)}" data-chg="pctu1"></label>` : ""}
-      <p class="tiny muted" style="margin:0">Aluguel, condomínio, contas da casa, mercado e pets entram como do casal automaticamente. Dá para mudar em cada lançamento.</p>`)}
+      <p class="tiny muted" style="margin:0">Aluguel, condomínio, contas da casa, mercado e pets entram como do casal automaticamente. Dá para mudar em cada lançamento.</p>
+      ${salaryPanel(d)}`)}
     ${panel(`${icon("list")} O que gerou o acerto em ${esc(MESES[+ym.slice(5) - 1])}`, items.length ? items.slice(0, 12).map(i => `<div class="row"><div class="left">${uAvatar(d, i.payer, 1)}<div style="min-width:0"><div class="n">${esc(i.nome)}</div><div class="d">${esc(userName(d, i.payer))} pagou ${esc(brl(i.v))}${i.resp === CASAL ? " do casal" : " de " + esc(userName(d, i.resp))}</div></div></div><div class="a small">${esc(userName(d, i.other))} deve ${esc(brl(i.deve))}</div></div>`).join("") : empty("Nada dividido neste mês ainda."))}
   </div><div>
     ${panel(`${icon("scale")} Quem pagou o quê do casal (${esc(ymLabel(ym))})`, casalMes ? d.users.map(u => { const p = u.id === "u1" ? pu1 : pu2, devia = casalMes * (u.id === "u1" ? st.s1 : st.s2); return `<div class="brow"><div class="bt"><span>${uAvatar(d, u.id, 1)}</span><span style="flex:1;margin-left:8px"><b>${esc(u.nome)}</b> pagou ${esc(brl(p))}</span><span class="small muted">parte: ${esc(brl(devia))}</span></div><div class="btrack">${bar(casalMes ? p / casalMes : 0, UCOL[u.id])}</div></div>`; }).join("") : empty("Sem despesas do casal neste mês."))}
@@ -1926,6 +1971,48 @@ V.gastos = d => {
     `<div class="sec">Por banco e cartão</div>` + (fontes(u).map(([n, v]) => `<div class="row"><span>${esc(n)}</span><b>${esc(brl(v))}</b></div>`).join("") || `<div class="small muted">Nenhum gasto saiu das contas ${u.id === "u2" ? "dela" : "dele"}.</div>`) +
     (eco(u).length ? `<div class="sec">Onde ${esc(u.nome)} pode economizar</div>` + eco(u).map(o => `<div class="row"><span>${icon(o.icon)} ${esc(o.titulo)}</span><b class="good nowrap">${esc(brl0(o.mensal))}/mês</b></div>`).join("") : ""))}</div>`).join("")}</div>`);
 };
+
+/* ---------- salário identificado no extrato ---------- */
+let SAL_PEND = null;
+function salaryPanel(d) {
+  return `<div class="sal-box" style="margin-top:14px;border-top:1px solid var(--line, rgba(255,255,255,.08));padding-top:12px"><div class="small" style="font-weight:600;margin-bottom:6px">${icon("check")} Salário conferido pelo extrato</div>${d.users.map(u => {
+    const sc = salaryCheck(d, u.id);
+    if (!sc) return `<div class="row"><div class="left">${uAvatar(d, u.id, 1)}<div style="min-width:0"><div class="n">${esc(u.nome)}</div><div class="d">Ainda não identificado. Importe um extrato em que o salário aparece.</div></div></div><div class="right"><button class="btn small" data-act="sal-find" data-id="${u.id}">Procurar</button></div></div>`;
+    const hist = sc.hist.map(([m, v]) => `<span class="chip ${sc.base && Math.abs(v - sc.base) > sc.base * .03 ? "warn" : ""}" title="${esc(brl(v))}">${esc(MESES[+m.slice(5) - 1].slice(0, 3))} ${esc(brl0(v))}</span>`).join(" ");
+    return `<div class="row"><div class="left">${uAvatar(d, u.id, 1)}<div style="min-width:0"><div class="n">${esc(u.nome)} · base ${esc(brl(sc.base))}</div><div class="d">${sc.got ? `Este mês: ${esc(brl(sc.got))}${sc.off ? ` <b class="${sc.diff < 0 ? "bad" : "good"}">(${sc.diff > 0 ? "+" : ""}${esc(brl(sc.diff))})</b>` : " · igual à base"}` : `Este mês ainda não caiu (dia ${num(u.diaPag) || "?"})`}</div><div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">${hist}</div></div></div><div class="right"><button class="btn small ghost" data-act="sal-forget" data-id="${u.id}" title="Escolher outro crédito como salário">Trocar</button></div></div>`;
+  }).join("")}</div>`;
+}
+/* bloco no resumo da importação */
+function salaryBox(d, dono, sel) {
+  const f = findSalary(d, dono), u = d.users.find(x => x.id === dono); if (!f || !u) return "";
+  if (!f.known) { SAL_PEND = {uid: dono, mk: f.mk, valor: f.valor, dia: f.dia}; return `<div class="note" style="margin:12px 0">${icon("spark")} <b>Achei o salário de ${esc(u.nome)}?</b> ${esc(prettyName(f.last.desc))}: ${esc(brl(f.valor))} em ${esc(fmtDate(f.last.data))}${f.n > 1 ? ` (aparece em ${f.n} meses)` : ""}.<div class="btns" style="margin-top:8px"><button class="btn small primary" data-act="sal-yes">${icon("check")} Sim, guardar como base</button><button class="btn small ghost" data-act="sal-no">Não é salário</button></div></div>`; }
+  const sc = salaryCheck(d, dono, f.lastYm); if (!sc) return "";
+  if (!sc.off) return `<div class="note" style="margin:12px 0">${icon("check")} Salário de ${esc(u.nome)} conferido: ${esc(brl(sc.got))} em ${esc(ymLabel(f.lastYm))}, igual à base.</div>`;
+  SAL_PEND = {uid: dono, mk: f.mk, valor: sc.got, dia: f.dia, update: true};
+  return `<div class="note warn" style="margin:12px 0">${icon("alert")} Salário de ${esc(u.nome)} em ${esc(ymLabel(f.lastYm))}: ${esc(brl(sc.got))}, base ${esc(brl(sc.base))} (${sc.diff > 0 ? "+" : ""}${esc(brl(sc.diff))}).<div class="btns" style="margin-top:8px"><button class="btn small" data-act="sal-yes">Usar ${esc(brl(sc.got))} como nova base</button></div></div>`;
+}
+function salaryAsk(uid) {
+  const d = S.d, f = findSalary(d, uid), u = d.users.find(x => x.id === uid);
+  if (!f) return toast(`Não achei o salário de ${u.nome} nos extratos. Importe um extrato da conta em que ele cai.`, {bad: true});
+  SAL_PEND = {uid, mk: f.mk, valor: f.valor, dia: f.dia};
+  openModal(`${mhead(`Salário de ${u.nome}`)}<p class="muted" style="margin-top:0">Achei este crédito no extrato:</p>
+    <div class="kpi glass" style="margin-bottom:12px"><div class="top"><div class="ic">${icon("trend_up")}</div>${esc(prettyName(f.last.desc))}</div><div class="v">${esc(brl(f.valor))}</div><div class="tiny muted">Último em ${esc(fmtDate(f.last.data))}${f.n > 1 ? ` · aparece em ${f.n} meses` : ""}</div></div>
+    <p class="small muted">Se for o salário, esse valor vira a base de ${esc(u.nome)} para planejar os próximos meses, e o app avisa se vier diferente ou atrasar.</p>
+    <div class="foot"><button class="btn ghost" data-act="sal-no">Não é salário</button><button class="btn primary" data-act="sal-yes">${icon("check")} É o salário</button></div>`);
+}
+Object.assign(ACT, {
+  "sal-find": a => salaryAsk(a.dataset.id),
+  "sal-yes": () => {
+    const p = SAL_PEND; if (!p) return; SAL_PEND = null; closeModal(); const nome = userName(S.d, p.uid);
+    commit(p.update ? `Base do salário de ${nome} atualizada para ${brl(p.valor)}` : `Salário de ${nome} identificado: ${brl(p.valor)}`, d => {
+      const u = d.users.find(x => x.id === p.uid); u.salario = p.valor; u.salKey = p.mk; if (p.dia) u.diaPag = p.dia; u.salNo = (u.salNo || []).filter(k => k !== p.mk);
+      d.regras[p.mk] = "Salário e rendas";
+      d.txs.forEach(t => { if (t.valor > 0 && t.dono === p.uid && !t.cartao && salKeyOf(t) === p.mk) t.cat = "Salário e rendas"; });
+    });
+  },
+  "sal-no": () => { const p = SAL_PEND; if (!p) return; SAL_PEND = null; closeModal(); commit(`Marcou que não é o salário de ${userName(S.d, p.uid)}`, d => { const u = d.users.find(x => x.id === p.uid); u.salNo = [...new Set([...(u.salNo || []), p.mk])]; if (u.salKey === p.mk) delete u.salKey; }, {quiet: true}); salaryAsk(p.uid); },
+  "sal-forget": a => commit(`Vai escolher de novo o salário de ${userName(S.d, a.dataset.id)}`, d => { const u = d.users.find(x => x.id === a.dataset.id); if (u.salKey) u.salNo = [...new Set([...(u.salNo || []), u.salKey])]; delete u.salKey; }),
+});
 
 /* ============================================================
    Dados de exemplo (fictícios) para testar sem cadastrar nada
@@ -2070,7 +2157,26 @@ setInterval(poll, 5000);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") poll(); });
 const _lock = lock;
 lock = function () { if (C.token) api("logout", {method: "POST"}).catch(() => {}); C.token = null; C.rev = 0; C.hello = null; _lock(); };
-V.sideExtra = () => `<div class="me" style="flex-direction:column;align-items:stretch;gap:6px">${syncBadge()}${driveSideBadge()}</div>`;
+V.sideExtra = () => `<div class="me" style="flex-direction:column;align-items:stretch;gap:6px">${syncBadge()}${driveSideBadge()}${installBtn("small ghost")}</div>`;
+
+
+/* ---------- app no celular (PWA) ---------- */
+const PWA = {prompt: null, installed: matchMedia("(display-mode: standalone)").matches || navigator.standalone === true};
+const IS_IOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+if ("serviceWorker" in navigator && window.isSecureContext) addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+addEventListener("beforeinstallprompt", e => { e.preventDefault(); PWA.prompt = e; softRender(); });
+addEventListener("appinstalled", () => { PWA.installed = true; PWA.prompt = null; closeModal(); toast("Pronto! O Gestor do Casal está na tela inicial."); softRender(); });
+function installBtn(extra = "") { return PWA.installed ? "" : `<button class="btn ${extra}" data-act="pwa-install" style="justify-content:flex-start">${icon("download")} Instalar no celular</button>`; }
+ACT["pwa-install"] = async () => {
+  if (PWA.prompt) { const p = PWA.prompt; PWA.prompt = null; p.prompt(); try { const r = await p.userChoice; if (r.outcome !== "accepted") toast("Instalação cancelada. Dá para instalar depois pelo mesmo botão."); } catch (e) {} softRender(); return; }
+  const steps = IS_IOS
+    ? [`Abra este site no <b>Safari</b> (no iPhone a instalação só funciona por ele).`, `Toque no botão <b>Compartilhar</b> (o quadrado com a seta para cima), na barra de baixo.`, `Role e toque em <b>Adicionar à Tela de Início</b>.`, `Toque em <b>Adicionar</b>. O ícone do coração aparece junto dos seus apps.`]
+    : [`Abra este site no <b>Chrome</b>.`, `Toque nos <b>três pontinhos</b> no canto de cima.`, `Toque em <b>Instalar app</b> ou <b>Adicionar à tela inicial</b>.`, `Confirme em <b>Instalar</b>. O ícone do coração aparece junto dos seus apps.`];
+  openModal(`${mhead("Instalar no celular")}<p class="muted small" style="margin-top:0">O app abre em tela cheia, sem barra do navegador, direto no login de vocês.</p>
+    <ol class="small" style="padding-left:20px;line-height:1.7">${steps.map(t => `<li>${t}</li>`).join("")}</ol>
+    <div class="note tiny">${icon("shield")} Os dados continuam criptografados e sincronizados entre os dois celulares. O app instalado é o mesmo site, só que com ícone próprio.</div>
+    <div class="foot"><button class="btn primary" data-act="close-modal">Entendi</button></div>`);
+};
 
 /* ---------- login, criação e recuperação ---------- */
 async function loadHello() { try { C.hello = await api("hello"); } catch (e) { C.hello = {error: e.message, code: e.data && e.data.code}; } render(); }
@@ -2088,7 +2194,7 @@ V.login = () => {
       ${C.importData ? `<div class="note" style="margin-bottom:12px">${icon("check")} Dados do HTML de teste prontos: ${C.importData.txs.length} lançamentos, ${C.importData.contas.length} contas, ${C.importData.fixas.length} contas fixas.</div>` : ""}
       <button class="btn primary" style="width:100%">${icon("shield")} Criar nosso cofre</button></form>
       <div id="err" class="bad small" style="margin-top:10px;min-height:18px"></div></div>
-    <div class="btns" style="margin-top:14px"><label class="btn" style="flex:1">${icon("upload")} Trazer dados do HTML de teste ou de um backup<input type="file" accept=".gfcasal,.json" hidden data-chg="c-import"></label></div></div>`;
+    <div class="btns" style="margin-top:14px">${installBtn()}<label class="btn" style="flex:1">${icon("upload")} Trazer dados do HTML de teste ou de um backup<input type="file" accept=".gfcasal,.json" hidden data-chg="c-import"></label></div></div>`;
   const sel = S.loginWho || (h.users[0] || {}).id;
   return `<div class="login">${brand}<p class="sub">Escolha quem está entrando. Cada um tem a própria senha.</p><div class="card glass">
     <div class="who">${h.users.map(u => `<button data-act="who" data-v="${u.id}" class="${u.id === sel ? "on" : ""}">${avatar(u.nome || u.id, UCOL[u.id])}${esc(u.nome || u.id)}${u.temp ? `<span class="tiny muted">primeiro acesso</span>` : ""}</button>`).join("")}</div>
@@ -2096,7 +2202,7 @@ V.login = () => {
     <button class="btn primary" style="width:100%">${icon("lock")} Entrar</button></form>
     <div id="err" class="bad small" style="margin-top:10px;min-height:18px"></div>
     <button class="btn ghost small" data-act="recover" style="width:100%">Esqueci a senha (usar código de recuperação)</button></div>
-    <div class="btns" style="margin-top:14px"><button class="btn" data-act="demo" style="flex:1">${icon("eye")} Ver com dados de exemplo</button></div></div>`;
+    <div class="btns" style="margin-top:14px">${installBtn()}<button class="btn" data-act="demo" style="flex:1">${icon("eye")} Ver com dados de exemplo</button></div></div>`;
 };
 ACT["hello-retry"] = () => { C.hello = null; render(); };
 document.addEventListener("submit", async e => {
@@ -2264,6 +2370,8 @@ V.extraConfig = d => panel(`${icon("download")} Backup automático no Google Dri
   <label class="f">Client ID do Google<input class="inp" id="dcid" value="${esc(d.cfg.driveCid || "")}" placeholder="123456-abc.apps.googleusercontent.com" autocomplete="off"></label>
   <div class="btns"><button class="btn" data-act="drive-cid">${icon("check")} Salvar Client ID</button>${d.cfg.driveCid ? `<button class="btn primary" data-act="drive">${icon("download")} ${lsGet("gc_drive_on") ? "Fazer backup agora" : "Conectar meu Google Drive"}</button>` : ""}</div>
   ${d.cfg.driveLast ? `<p class="tiny muted" style="margin-bottom:0">Último backup: ${esc(new Date(d.cfg.driveLast).toLocaleString("pt-BR"))} por ${esc(userName(d, d.cfg.driveBy))}.</p>` : ""}${DRIVE.err ? `<p class="tiny bad">${esc(DRIVE.err)}</p>` : ""}`);
+const _extraConfig = V.extraConfig;
+V.extraConfig = d => _extraConfig(d) + (PWA.installed ? "" : panel(`${icon("download")} App no celular`, `<p class="small muted" style="margin-top:0">Instale o Gestor do Casal na tela inicial do celular. Ele abre em tela cheia, como um app, e continua sincronizado entre vocês dois.</p><div class="btns">${installBtn("primary")}</div>`));
 
 /* ---------- início ---------- */
 if (!window.crypto || !crypto.subtle) document.getElementById("app").innerHTML = `<div class="login"><h1>Navegador sem criptografia</h1><p class="sub">Abra este arquivo no Chrome, Edge, Firefox ou Safari atualizados.</p></div>`;
