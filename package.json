@@ -1,0 +1,1 @@
+{"name": "gestor-casal", "private": true, "scripts": {"dev": "wrangler pages dev public --d1 DB=gestor-casal"}}
